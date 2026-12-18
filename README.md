@@ -1,12 +1,15 @@
 # SB Reconcile
 
+> [!IMPORTANT]
+> **Locked out by BitLocker?** Before collecting any files, check [aka.ms/myrecoverykey](https://aka.ms/myrecoverykey) from another device. If you're still locked out, restore any changed BIOS/UEFI settings only if you know their previous values. **Do not load factory defaults.**
+
 Determine how a UEFI Secure Boot configuration differs from a known snapshot and which signed updates could account for the difference. Useful after a firmware reset, when reviewing an update, or when investigating a BitLocker Secure Boot policy warning.
 
 SB Reconcile checks authenticated updates against an export from the affected device, models how firmware appends signature lists, and compares the result with a trusted backup or a SHA-256 event measurement. It can find Microsoft update files and prepare a numbered folder on a mounted SD card or USB drive.
 
 Run it as an ordinary user without an AI account. Only `fetch` can download files, and it also accepts offline inputs. An optional MCP server shares a single read-only report with an AI client.
 
-The tool leaves firmware, TPM settings and encrypted drives untouched. Each match applies to one variable. A successful comparison cannot establish whether Windows will boot or BitLocker will unlock. If you're locked out, start with [Microsoft's recovery key guidance](https://support.microsoft.com/windows/find-your-bitlocker-recovery-key-6b71ad27-0b89-ea08-f143-056f5ab347d6).
+The tool leaves firmware, TPM settings and encrypted drives untouched. Each match applies to one variable. A successful comparison cannot establish whether Windows will boot or BitLocker will unlock. See [Microsoft's recovery key guidance](https://support.microsoft.com/windows/find-your-bitlocker-recovery-key-6b71ad27-0b89-ea08-f143-056f5ab347d6) for other places to find your key.
 
 ## Try it
 
