@@ -10,7 +10,7 @@ The tool leaves firmware, TPM settings and encrypted drives untouched. Each matc
 
 ## Try it
 
-Use Python 3.11 or later. The portable archive is one of the [build outputs](CONTRIBUTING.md) in `dist/`. If you already have that file, run
+Use Python 3.11 or later. Download `sb-reconcile-0.2.0.pyz` from the [latest release](https://github.com/anjulahettige/sb-reconcile/releases/latest) and check it against `SHA256SUMS`, or [build it from source](CONTRIBUTING.md). Then run
 
 ```sh
 python sb-reconcile-0.2.0.pyz demo

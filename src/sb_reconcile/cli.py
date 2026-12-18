@@ -30,6 +30,11 @@ EXITS = {
     "no_match": 4,
     "error": 2,
 }
+ANCHORS = {
+    "exported_pk": "exported PK",
+    "exported_kek": "exported KEK",
+    "modeled_kek": "exported or modeled KEK",
+}
 
 
 class Parser(argparse.ArgumentParser):
@@ -434,11 +439,13 @@ def _text(doc: Report, names: dict[tuple[str, int], str]) -> None:
             if item["status"] == "blocked":
                 continue
             if item.get("verified_files"):
-                print(f"  Signed files checked against {item['anchors']}  {item['verified_files']}")
+                print(
+                    f"  Signed files checked  {item['verified_files']}  against the {ANCHORS[item['anchors']]}"
+                )
             if "modeled_kek_files" in item:
                 print(
-                    "  Files requiring the modeled KEK  ",
-                    ", ".join(map(str, item["modeled_kek_files"])),
+                    "  Inputs requiring the modeled KEK  ",
+                    ", ".join(f"#{number}" for number in item["modeled_kek_files"]),
                 )
             if item.get("observed_checked") is False and item["evidence"] == "partial_event":
                 print("  The starting snapshot was not checked against an observed event.")

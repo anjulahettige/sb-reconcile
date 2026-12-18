@@ -105,7 +105,7 @@ def test_modeled_trust_and_blocked_dependents(signed_case, certificates, call):
     assert call("analyze", case, exit_code=2)["error"]["code"] == "signature_failed"
 
 
-def test_trust_only_follows_selected_steps(signed_case, certificates, call):
+def test_trust_only_follows_selected_steps(signed_case, certificates, call, capsys):
     case = signed_case
     extra = certificates[1]
     (case / "export/PK").write_bytes(x509(extra[2]))
@@ -119,6 +119,10 @@ def test_trust_only_follows_selected_steps(signed_case, certificates, call):
     result = call("analyze", case, exit_code=3)["variables"]["dbx"]
     assert result["modeled_kek_files"] == [1] and result["steps"][0]["file_number"] == 2
     assert result["status"] == "exact" and "kek_evidence" not in result
+    assert main(["analyze", str(case)]) == 3
+    text = capsys.readouterr().out
+    assert "Signed files checked  2  against the exported or modeled KEK" in text
+    assert "Inputs requiring the modeled KEK   #1" in text
     alt.unlink()
     targets(case, KEK={"expected": "0" * 64})
     doc = call("prepare", case, exit_code=4)
