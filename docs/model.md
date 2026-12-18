@@ -16,13 +16,17 @@ OpenSSL checks validity as of today by default. In historical mode, an initial a
 
 The modeled dates may differ across files. They cannot establish when an update was signed, distributed or installed. Neither mode simulates every firmware enforcement rule. The tool uses private temporary files for the detached content, signer and anchors. A forced shutdown may leave temporary data.
 
+The separate acquisition command also requires a matching release pin and verifies the signature against the specific expected certificate in the device's PK or KEK. It never imports an anchor from the Internet. A modeled addition must itself validate against the exported PK. The analysis checks every file again, including existing store contents. See [discovery and media](media.md) for the distinction between a publisher pin and device trust.
+
 ## Search
 
 For each variable the engine starts at the supplied byte stream. It drops records already present under the same type and owner, preserves input order, and appends each remaining nonempty group as its own signature list. An update containing duplicate records is rejected. Only SHA-256 and X.509 additions are supported. Other types already in the snapshot are structurally checked and preserved as opaque bytes. A missing or zero-length export cannot establish the starting state. No deletion, rollback, list merging, key substitution or general firmware emulation is attempted.
 
 The engine explores distinct reachable byte streams. Equal streams share descendants. Reapplying an update has no effect once all its records are present. A reference prunes any state that cannot grow into its bytes. An optional target layout prunes incompatible list boundaries. A full reference or digest ends the search at the first matching state. For partial evidence the engine continues until it exhausts the permitted states or finds two distinct matches. A budget cutoff suppresses any tentative candidate. The state count covers distinct modeled databases. The report returns one consistent history. Different grouping or serialization on the device can produce a different outcome.
 
-A prefix hypothesis uses only a specified number of leading records from a verified single-list dbx input. No prefix is emitted as a file. The result can indicate which historical file to look for. Catalog size estimates assume a similar authentication envelope and 48 bytes per SHA-256 record including its owner.
+The planner considers KEK, db and dbx in that order. It can choose one history among several that yield the same state. The search tries files verifiable under the original export first, then prefers smaller files and breaks ties by SHA-256. Discovery does not establish an installation timeline. The per-variable search cannot recover the actual interleaving of changes to different variables.
+
+A prefix hypothesis uses only a specified number of leading records from a verified single-list dbx input. No prefix is emitted as a file. The result can indicate which historical file to look for. Once identical payload bytes are available in a verified signed file, the engine drops that hypothesis. Catalog size estimates assume a similar authentication envelope and 48 bytes per SHA-256 record including its owner.
 
 With a checkpoint, the search first follows complete update steps whose bytes can reach the second snapshot. From that boundary it explores possible target states. If needed, it examines histories that omit the checkpoint under the same work and state limits. This preserves ambiguity detection for partial digests. A checkpoint never splits a single update across two steps.
 

@@ -7,10 +7,11 @@ import os
 import re
 import stat
 from collections.abc import Iterator
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from uuid import UUID
 
 from .efi import (
@@ -40,9 +41,12 @@ def check_directory(root: Path) -> None:
     if (
         not exists(root)
         or not stat.S_ISDIR(root.lstat().st_mode)
-        or getattr(root, "is_junction", lambda: False)()
+        or getattr(root.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
     ):
-        raise InputError("directory", "Supply a real directory of offline files, without links.")
+        raise InputError(
+            "directory",
+            "Use the resolved path to a local directory without symlinks, junctions or cloud redirection.",
+        )
 
 
 def children(root: Path) -> Iterator[Path]:
@@ -53,15 +57,19 @@ def children(root: Path) -> Iterator[Path]:
             if i >= 256:
                 raise InputError(
                     "directory_limit",
-                    "Too many items in one directory. Use a dedicated case directory.",
+                    "Too many items in one directory. Choose a dedicated folder with at most 256 entries.",
                 )
             if entry.name.startswith(".") or entry.name.lower() in {"desktop.ini", "thumbs.db"}:
                 continue
             yield Path(entry.path)
 
 
-def read_bytes(path: Path, limit: int = MAX_BYTES) -> bytes:
-    if not stat.S_ISREG(path.lstat().st_mode):
+@contextmanager
+def regular_file(path: Path) -> Iterator[BinaryIO]:
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or (
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    ):
         raise InputError("file_type", "Use regular offline files, without links or devices.")
     flags = (
         os.O_RDONLY
@@ -70,15 +78,21 @@ def read_bytes(path: Path, limit: int = MAX_BYTES) -> bytes:
         | getattr(os, "O_BINARY", 0)
     )
     with os.fdopen(os.open(path, flags), "rb") as handle:
-        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+        opened = os.fstat(handle.fileno())
+        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
             raise InputError("file_type", "Only regular files are supported.")
+        yield handle
+
+
+def read_bytes(path: Path, limit: int = MAX_BYTES) -> bytes:
+    with regular_file(path) as handle:
         data = handle.read(limit + 1)
     if len(data) > limit:
         raise InputError("file_size", "Input file exceeds its size limit.")
     return data
 
 
-def load_export(root: Path) -> dict[str, Database]:
+def load_export(root: Path, *, reference: bool = False) -> dict[str, Database]:
     """Recognize offline raw files and named copies of Linux efivarfs variables."""
     lookup = {}
     for name, guid in NAMESPACES.items():
@@ -105,8 +119,23 @@ def load_export(root: Path) -> dict[str, Database]:
         except InputError as exc:
             raise InputError(exc.code, f"{name} export. {exc}") from exc
     if not result:
+        if reference:
+            raise InputError(
+                "no_export",
+                "No recognized variables in case/reference. Supply reference files or omit this folder when using only targets.json.",
+            )
         raise InputError("no_export", "No recognized PK, KEK, db, dbx or dbt files in the export.")
     return {k: result[k] for k in NAMESPACES if k in result}
+
+
+def load_checkpoint(root: Path | None) -> dict[str, Database] | None:
+    if root is None:
+        return None
+    if not exists(root):
+        raise InputError(
+            "checkpoint_missing", "Point --checkpoint at the folder containing the later export."
+        )
+    return load_export(root)
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +146,13 @@ class File:
     size: int
     envelope: Envelope
     filename: str
+    raw: bytes = field(repr=False)
+
+    @classmethod
+    def parse(cls, name: str, ordinal: int, raw: bytes, filename: str) -> File:
+        return cls(
+            name, ordinal, sha256(raw).hexdigest(), len(raw), split_update(raw), filename, raw
+        )
 
 
 def load_files(root: Path) -> list[File]:
@@ -136,12 +172,9 @@ def load_files(root: Path) -> list[File]:
             if total > 16 * 1024 * 1024:
                 raise InputError("catalog_size", "The combined update limit is 16 MiB.")
             try:
-                envelope = split_update(data)
+                files.append(File.parse(folder.name, i, data, path.name))
             except InputError as exc:
                 raise InputError(exc.code, f"{folder.name} file #{i}. {exc}") from exc
-            files.append(
-                File(folder.name, i, sha256(data).hexdigest(), len(data), envelope, path.name)
-            )
     return files
 
 
@@ -179,12 +212,37 @@ class Case:
     targets: dict[str, Target]
     prefixes: tuple[tuple[str, int], ...]
 
+    def with_files(self, extra: list[File]) -> Case:
+        """Add candidates without renumbering existing files or changing the case on disk."""
+        combined = list(self.files)
+        seen = {(f.variable, f.digest) for f in combined}
+        for item in extra:
+            key = (item.variable, item.digest)
+            if key in seen:
+                continue
+            if item.variable not in self.targets:
+                raise InputError(
+                    "store_target", "Use a separate store for each case and target set."
+                )
+            number = 1 + sum(f.variable == item.variable for f in combined)
+            if number + (len(self.prefixes) if item.variable == "dbx" else 0) > MAX_UPDATES:
+                raise InputError(
+                    "update_limit", f"Limit each variable to {MAX_UPDATES} candidates."
+                )
+            combined.append(replace(item, ordinal=number))
+            seen.add(key)
+        if sum(f.size for f in combined) > 16 * 1024 * 1024:
+            raise InputError("catalog_size", "The combined update limit is 16 MiB.")
+        return replace(self, files=combined)
 
-def load_case(root: Path) -> Case:
+
+def load_case(root: Path, store: Path | None = None) -> Case:
     check_directory(root)
     current = load_export(root / "export")
     files = load_files(root / "updates")
-    references = load_export(root / "reference") if exists(root / "reference") else {}
+    references = (
+        load_export(root / "reference", reference=True) if exists(root / "reference") else {}
+    )
     for name in ("PK", "dbt"):
         if name in references and references[name] != current.get(name):
             raise InputError(
@@ -272,4 +330,13 @@ def load_case(root: Path) -> Case:
         raise InputError(
             "update_limit", f"Keep dbx files plus proposed prefixes at or below {MAX_UPDATES}."
         )
-    return Case(current, files, targets, tuple(prefixes))
+    case = Case(current, files, targets, tuple(prefixes))
+    if store is None:
+        return case
+    if not exists(store):
+        raise InputError(
+            "store_missing",
+            "The --store directory is missing. Check the path or omit --store if you have no fetched files.",
+        )
+    check_directory(store)
+    return case.with_files(load_files(store))

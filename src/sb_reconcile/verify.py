@@ -85,7 +85,7 @@ def normalized_cms(signature: bytes) -> bytes:
     return result
 
 
-def _execute(args: list[str], content: bytes = b"") -> subprocess.CompletedProcess[bytes]:
+def run_openssl(args: list[str], content: bytes = b"") -> subprocess.CompletedProcess[bytes]:
     environment = {
         k: v for k, v in os.environ.items() if k.upper() in ("SYSTEMROOT", "PATH", "WINDIR")
     }
@@ -103,7 +103,7 @@ def _execute(args: list[str], content: bytes = b"") -> subprocess.CompletedProce
 def openssl_binary() -> str:
     executable = shutil.which("openssl.exe" if os.name == "nt" else "openssl")
     if executable and Path(executable).is_absolute():
-        version = _execute([executable, "version"])
+        version = run_openssl([executable, "version"])
         if version.returncode == 0 and version.stdout.startswith(b"OpenSSL 3."):
             return executable
     raise InputError(
@@ -115,10 +115,10 @@ def _historical_window(
     args: list[str], cms: bytes, payload: bytes, signer: Path
 ) -> tuple[int, int]:
     """Authenticate the signer before consulting its certificate dates."""
-    probe = _execute([*args, "-no_check_time", "-signer", str(signer)], cms)
+    probe = run_openssl([*args, "-no_check_time", "-signer", str(signer)], cms)
     if probe.returncode or probe.stdout != payload:
         raise InputError("signature_failed", "Cannot authenticate the historical update.")
-    dates = _execute(
+    dates = run_openssl(
         [args[0], "x509", "-noout", "-dates", "-dateopt", "iso_8601", "-in", str(signer)]
     )
     try:
@@ -149,7 +149,7 @@ def _verify_historical(args: list[str], cms: bytes, payload: bytes, signer: Path
         if lower > upper:
             break
         moment = (lower + upper) // 2
-        result = _execute([*args, "-attime", str(moment)], cms)
+        result = run_openssl([*args, "-attime", str(moment)], cms)
         if result.returncode == 0 and result.stdout == payload:
             return
         message = result.stderr.lower()
@@ -204,7 +204,7 @@ def verify_update(
         if historical:
             _verify_historical(args, cms, payload, Path(scratch, "signer.pem"))
             return
-        result = _execute(args, cms)
+        result = run_openssl(args, cms)
         if result.returncode or result.stdout != payload:
             if b"certificate has expired" in result.stderr.lower():
                 raise InputError(

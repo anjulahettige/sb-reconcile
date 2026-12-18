@@ -173,7 +173,8 @@ def solve(
         raise InputError("search_size", "Excessive update count or invalid search budget.")
     if target.preview and (name != "KEK" or len(updates) != 1 or target != Target(preview=True)):
         raise InputError(
-            "preview", "Preview requires a single KEK update and no other KEK constraints."
+            "preview",
+            "KEK preview needs exactly one signed KEK update. Use discover to check for a PK match or supply the signed file under updates/KEK.",
         )
     initial = {(g.kind, r) for g in current.groups for r in g.records}
     prepared = _prepare(updates)

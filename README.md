@@ -2,7 +2,9 @@
 
 Determine how a UEFI Secure Boot configuration differs from a known snapshot and which signed updates could account for the difference. Useful after a firmware reset, when reviewing an update, or when investigating a BitLocker Secure Boot policy warning.
 
-SB Reconcile reads offline copies of firmware variables. It checks authenticated updates, models their effect on signature lists, and compares the result against a trusted export or a SHA-256 event measurement. It runs locally without an AI account, administrator privileges, or network access. An optional MCP server shares a single report with an AI client.
+SB Reconcile checks authenticated updates against an export from the affected device, models how firmware appends signature lists, and compares the result with a trusted backup or a SHA-256 event measurement. It can find Microsoft update files and prepare a numbered folder on a mounted SD card or USB drive.
+
+Run it as an ordinary user without an AI account. Only `fetch` can download files, and it also accepts offline inputs. An optional MCP server shares a single read-only report with an AI client.
 
 The tool leaves firmware, TPM settings and encrypted drives untouched. Each match applies to one variable. A successful comparison cannot establish whether Windows will boot or BitLocker will unlock. If you're locked out, start with [Microsoft's recovery key guidance](https://support.microsoft.com/windows/find-your-bitlocker-recovery-key-6b71ad27-0b89-ea08-f143-056f5ab347d6).
 
@@ -11,10 +13,10 @@ The tool leaves firmware, TPM settings and encrypted drives untouched. Each matc
 Use Python 3.11 or later. The portable archive is one of the [build outputs](CONTRIBUTING.md) in `dist/`. If you already have that file, run
 
 ```sh
-python sb-reconcile-0.1.0.pyz demo
+python sb-reconcile-0.2.0.pyz demo
 ```
 
-Use `python sb-reconcile-0.1.0.pyz` wherever a command starts with `sb-reconcile` below. The portable CLI works with the Python standard library. For an installed command or MCP support, use a virtual environment. From the source directory, run
+Use `python sb-reconcile-0.2.0.pyz` wherever a command starts with `sb-reconcile` below. The CLI has no Python package dependencies. For an installed command or MCP support, use a virtual environment. From the source directory, run
 
 ```sh
 python -m pip install .
@@ -25,6 +27,26 @@ sb-reconcile demo
 ```
 
 The built-in example starts with two synthetic entries and three unordered inputs. It finds the order 3, 2, 1 and reconstructs six entries across four lists. It exercises the model with fictional records. For a real case with signed updates you also need OpenSSL 3 on a trusted PATH. See the [walkthrough](docs/walkthrough.md) for inputs and examples.
+
+## Find files and prepare media
+
+Start with [a private case](docs/walkthrough.md) containing the exported variables, trust anchors and evidence of the intended state. Then follow [the SD and USB guide](docs/media.md) for discovery, acquisition, review, writing and independent read-back. The first three commands for an x64 case with current certificates are
+
+```sh
+sb-reconcile discover case --arch x64
+```
+
+```sh
+sb-reconcile fetch case --store candidates --arch x64
+```
+
+```sh
+sb-reconcile prepare case --store candidates
+```
+
+The last command previews a plan. A separate confirmation is required to create `SBFILES`. A broad fetch skips releases with known expired KEKs. For archived signatures, review [historical validation](docs/media.md#2-obtain-and-verify-candidates) and pass `--historical` consistently. If no candidate directory was created, omit `--store` from the preview. Older Windows releases can require large packages and optional extraction tools. The built-in catalog covers specific releases and hardware, with the broadest coverage on x64.
+
+## Other commands
 
 | Task | Command |
 | --- | --- |

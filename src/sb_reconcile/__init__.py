@@ -1,3 +1,3 @@
-"""Read-only Secure Boot evidence analysis."""
+"""Secure Boot evidence analysis and signed update staging."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

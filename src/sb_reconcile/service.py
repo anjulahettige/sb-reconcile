@@ -4,17 +4,25 @@ from __future__ import annotations
 
 import struct
 from collections import Counter
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
 from .efi import MUTABLE, NAMESPACES, SHA256, Database, Group, decode, event_hash
 from .errors import InputError
-from .inputs import Case, File, check_directory, load_files
+from .inputs import Case, File, check_directory, load_case, load_files
 from .model import DEFAULT_STATES, Result, Target, Update, hypothesis, solve
 from .verify import openssl_binary, verify_update
 
 Report = dict[str, Any]
+TRUST_ERRORS = {
+    "signature_failed",
+    "no_anchors",
+    "historical_window",
+    "expired_chain",
+    "future_chain",
+}
 
 
 def inventory(name: str, database: Database, details: bool) -> Report:
@@ -72,9 +80,11 @@ def compare(
     return results
 
 
-def catalog(root: Path) -> tuple[list[Report], dict[tuple[str, int], str]]:
+def catalog(
+    root: Path, store: Path | None = None
+) -> tuple[list[Report], dict[tuple[str, int], str]]:
     check_directory(root)
-    files = load_files(root / "updates")
+    files = load_case(root, store).files if store else load_files(root / "updates")
     if not files:
         raise InputError(
             "empty_catalog", "Put signed files under updates/KEK, updates/db or updates/dbx."
@@ -93,16 +103,29 @@ def catalog(root: Path) -> tuple[list[Report], dict[tuple[str, int], str]]:
 
 
 def _verify(
-    files: list[File], binary: str, anchors: tuple[bytes, ...], historical: bool
-) -> list[Update]:
+    files: list[File],
+    binary: str,
+    anchors: tuple[bytes, ...],
+    historical: bool,
+    augmented: tuple[bytes, ...] = (),
+) -> tuple[list[Update], set[str]]:
     items = []
+    dependent: set[str] = set()
     for file in files:
         try:
-            verify_update(binary, file.envelope, file.variable, anchors, historical=historical)
+            try:
+                verify_update(binary, file.envelope, file.variable, anchors, historical=historical)
+            except InputError as exc:
+                if not augmented or exc.code not in TRUST_ERRORS:
+                    raise
+                verify_update(
+                    binary, file.envelope, file.variable, augmented, historical=historical
+                )
+                dependent.add(file.digest)
         except InputError as exc:
             raise InputError(exc.code, f"{file.variable} file #{file.ordinal}. {exc}") from exc
         items.append(Update(file.digest, file.envelope.database))
-    return items
+    return items, dependent
 
 
 def _report(
@@ -140,11 +163,14 @@ def _report(
 
 def _include_prefixes(case: Case, updates: list[Update]) -> None:
     by_hash = {u.fingerprint: u for u in updates}
-    existing = {u.database.raw for u in updates}
+    signed = {u.database.raw for u in updates}
+    existing: set[bytes] = set()
     for source, size in case.prefixes:
         if source not in by_hash:
             raise InputError("prefix_source", "A hypothesis refers to an unknown dbx source file.")
         proposed = hypothesis(by_hash[source], size)
+        if proposed.database.raw in signed:
+            continue
         if proposed.database.raw in existing:
             raise InputError("prefix_duplicate", "A proposed prefix duplicates another payload.")
         existing.add(proposed.database.raw)
@@ -170,14 +196,14 @@ def _checkpoint(current: Database, outcome: Result, observed: Database | None) -
     return {"state": "outside_sequence"}
 
 
-def analyze(
+def _reconcile(
     case: Case,
     *,
     historical: bool = False,
     details: bool = False,
     max_states: int = DEFAULT_STATES,
     checkpoint: dict[str, Database] | None = None,
-) -> Report:
+) -> tuple[Report, Database | None]:
     binary = openssl_binary() if case.files else ""
     results: Report = {}
     kek = case.current.get("KEK")
@@ -188,16 +214,31 @@ def analyze(
         current = case.current[name]
         target = case.targets[name]
         sources = [f for f in case.files if f.variable == name]
-        if name != "KEK" and "KEK" in case.targets and kek is None and sources:
-            results[name] = {"status": "blocked", "reason": "unresolved_kek"}
-            continue
-        trust = case.current.get("PK") if name == "KEK" else kek
+        trust = case.current.get("PK" if name == "KEK" else "KEK")
         if sources and (trust is None or (name == "KEK" and trust.counts != (1,))):
             raise InputError(
                 "anchor_export", f"Supply the required PK or KEK export to verify {name}."
             )
-        updates = _verify(sources, binary, trust.certificates() if trust else (), historical)
-        updates.sort(key=lambda u: u.fingerprint)
+        augmented = kek.certificates() if name != "KEK" and modeled_kek and kek else ()
+        try:
+            updates, dependent = _verify(
+                sources, binary, trust.certificates() if trust else (), historical, augmented
+            )
+        except InputError as exc:
+            if (
+                name == "KEK"
+                or "KEK" not in case.targets
+                or kek is not None
+                or exc.code not in TRUST_ERRORS
+            ):
+                raise
+            results[name] = {"status": "blocked", "reason": "unresolved_kek"}
+            continue
+        # Prefer exported trust, then smaller files for equivalent cumulative updates.
+        sizes = {f.digest: f.size for f in sources}
+        updates.sort(
+            key=lambda u: (u.fingerprint in dependent, sizes[u.fingerprint], u.fingerprint)
+        )
         if name == "dbx" and case.prefixes:
             _include_prefixes(case, updates)
         observed = checkpoint.get(name) if checkpoint is not None else None
@@ -218,11 +259,11 @@ def analyze(
         detail["verified_files"] = len(sources)
         if sources:
             detail["anchors"] = (
-                "exported_pk"
-                if name == "KEK"
-                else ("modeled_kek" if modeled_kek else "exported_kek")
+                "exported_pk" if name == "KEK" else ("modeled_kek" if dependent else "exported_kek")
             )
-            if name != "KEK" and modeled_kek:
+            if dependent:
+                detail["modeled_kek_files"] = sorted(numbers[digest] for digest in dependent)
+            if any(step["file_sha256"] in dependent for step in detail.get("steps", [])):
                 detail["kek_evidence"] = results["KEK"]["status"]
                 if detail["kek_evidence"] in ("partial", "modeled") and detail["status"] == "exact":
                     detail["status"] = "conditional"
@@ -251,7 +292,35 @@ def analyze(
         "certificate_time": ("historical" if historical else "current")
         if case.files
         else "not_applicable",
-    }
+    }, kek
+
+
+def analyze(
+    case: Case,
+    *,
+    historical: bool = False,
+    details: bool = False,
+    max_states: int = DEFAULT_STATES,
+    checkpoint: dict[str, Database] | None = None,
+) -> Report:
+    report, _ = _reconcile(
+        case, historical=historical, details=details, max_states=max_states, checkpoint=checkpoint
+    )
+    return report
+
+
+def resolve_kek(case: Case, *, historical: bool) -> Database | None:
+    """Use the same KEK search and signature checks before retrieving dependent candidates."""
+    if "KEK" not in case.targets:
+        return case.current.get("KEK")
+    subset = replace(
+        case,
+        files=[f for f in case.files if f.variable == "KEK"],
+        targets={"KEK": case.targets["KEK"]},
+        prefixes=(),
+    )
+    _, kek = _reconcile(subset, historical=historical)
+    return kek
 
 
 def demo(*, details: bool = False) -> Report:

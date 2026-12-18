@@ -11,10 +11,12 @@ from typing import Any, NoReturn
 
 from . import __version__
 from .errors import InputError
-from .inputs import load_case, load_export
+from .inputs import load_case, load_checkpoint, load_export
+from .media import FOLDER, REASONS, plan, transfer
 from .model import DEFAULT_STATES, MAX_STATES
 from .service import Report, analyze, catalog, compare, demo, inspect
 from .sources import lookup
+from .vendor import ARCHITECTURES, discover, select
 
 EXITS = {
     "ok": 0,
@@ -41,7 +43,7 @@ class Parser(argparse.ArgumentParser):
 def parser() -> Parser:
     cli = Parser(
         prog="sb-reconcile",
-        description="Offline Secure Boot analysis. Reads copies of firmware variables and local update files.",
+        description="Compare Secure Boot exports, find signed updates and stage an SD card or USB drive. Only fetch can use the network.",
         allow_abbrev=False,
     )
     cli.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -53,7 +55,11 @@ def parser() -> Parser:
         ("compare", "compare two snapshots including record order and grouping"),
         ("catalog", "index update files in CASE/updates without checking signatures"),
         ("sources", "compare local dbx files with an offline Winbindex dbxupdate.bin index"),
+        ("discover", "list candidate publisher files and sizes offline"),
+        ("fetch", "get and verify candidates in a separate store via HTTPS or --offline"),
         ("analyze", "verify updates and model the targets in a case directory"),
+        ("prepare", "preview ordered SD or USB files, or confirm a plan with --write"),
+        ("verify-media", "compare an existing SBFILES folder with a fresh offline plan"),
         ("schema", "print the JSON schema for targets or reports"),
     ):
         sub = commands.add_parser(command, help=summary, description=summary, allow_abbrev=False)
@@ -69,12 +75,66 @@ def parser() -> Parser:
                 action="store_true",
                 help="include local event and certificate hashes (sensitive)",
             )
-        if command == "inspect":
+        if command in (
+            "discover",
+            "fetch",
+            "catalog",
+            "sources",
+            "analyze",
+            "prepare",
+            "verify-media",
+        ):
+            sub.add_argument(
+                "--store",
+                type=Path,
+                required=command == "fetch",
+                help="separate, case-specific directory for fetched candidates",
+            )
+        if command in ("discover", "fetch"):
+            sub.add_argument("case", type=Path)
+            sub.add_argument(
+                "--arch",
+                choices=ARCHITECTURES,
+                default="x64" if command == "discover" else None,
+                help="target UEFI architecture for dbx (required for fetch, default x64 for discovery)",
+            )
+            if command == "fetch":
+                sub.add_argument(
+                    "--packages",
+                    action="store_true",
+                    help="allow pinned MSU and ISO extraction, including multi-gigabyte downloads",
+                )
+                sub.add_argument(
+                    "--only",
+                    action="append",
+                    default=[],
+                    metavar="ID",
+                    help="select a release ID from discover (repeatable)",
+                )
+                sub.add_argument(
+                    "--historical",
+                    action="store_true",
+                    help="validate each chain at a modeled past time",
+                )
+                source = sub.add_mutually_exclusive_group()
+                source.add_argument(
+                    "--offline",
+                    type=Path,
+                    metavar="DIR",
+                    help="use only local signed files or pinned packages from this flat folder",
+                )
+                source.add_argument(
+                    "--cache",
+                    type=Path,
+                    metavar="DIR",
+                    help="retain verified HTTPS ranges for resuming across runs",
+                )
+        elif command == "inspect":
             sub.add_argument("export", type=Path)
         elif command == "compare":
             sub.add_argument("before", type=Path)
             sub.add_argument("after", type=Path)
-        elif command in ("catalog", "analyze"):
+        elif command in ("catalog", "analyze", "prepare", "verify-media"):
             sub.add_argument(
                 "case",
                 type=Path,
@@ -101,6 +161,32 @@ def parser() -> Parser:
                     default=DEFAULT_STATES,
                     help=f"state budget per variable (default {DEFAULT_STATES}, up to {MAX_STATES})",
                 )
+                if command == "prepare":
+                    sub.add_argument(
+                        "--write",
+                        type=Path,
+                        metavar="DIR",
+                        help="create SBFILES on this mounted SD card, USB drive or staging directory",
+                    )
+                    sub.add_argument(
+                        "--confirm",
+                        metavar="SHA256",
+                        help="plan digest from the previous local preview",
+                    )
+                    sub.add_argument(
+                        "--accept-partial",
+                        action="store_true",
+                        help="acknowledge a match based on digest fragments",
+                    )
+                    sub.add_argument(
+                        "--accept-modeled-kek",
+                        action="store_true",
+                        help="acknowledge provisional KEK trust without an independent KEK target",
+                    )
+                if command == "verify-media":
+                    sub.add_argument(
+                        "volume", type=Path, help="the mounted directory containing SBFILES"
+                    )
         elif command == "sources":
             sub.add_argument("case", type=Path)
             sub.add_argument("index", type=Path, help="local dbxupdate.bin JSON or JSON.gz index")
@@ -124,31 +210,166 @@ def _run(args: argparse.Namespace) -> tuple[Report, dict[tuple[str, int], str]]:
             raise InputError(
                 "arguments", "Filename display is available only for local text output."
             )
-        data["files"], mapping = catalog(args.case)
+        data["files"], mapping = catalog(args.case, args.store)
         if args.names:
             names = mapping
         data["signature_check"] = "not_performed"
     elif command == "sources":
-        data = lookup(args.case, args.index)
+        data = lookup(args.case, args.index, args.store)
+    elif command == "discover":
+        case = load_case(args.case, args.store)
+        data = discover(case, select(case, args.arch))
+    elif command == "fetch":
+        from .acquire import fetch
+
+        def progress(line: str) -> None:
+            if not args.json:
+                print(line, file=sys.stderr, flush=True)
+
+        data = fetch(
+            args.case,
+            args.store,
+            architecture=args.arch,
+            historical=args.historical,
+            packages=args.packages,
+            only=args.only,
+            offline=args.offline,
+            cache=args.cache,
+            progress=progress,
+        )
     elif command == "demo":
         data = demo(details=args.details)
         data["synthetic"] = True
     else:
         if not 1 <= args.max_states <= MAX_STATES:
             raise InputError("search_size", f"Use a state budget between 1 and {MAX_STATES}.")
-        data = analyze(
-            load_case(args.case),
-            historical=args.historical,
-            details=args.details,
-            max_states=args.max_states,
-            checkpoint=load_export(args.checkpoint) if args.checkpoint is not None else None,
-        )
+        case = load_case(args.case, args.store)
+        checkpoint = load_checkpoint(args.checkpoint)
+        if command == "analyze":
+            data = analyze(
+                case,
+                historical=args.historical,
+                details=args.details,
+                max_states=args.max_states,
+                checkpoint=checkpoint,
+            )
+        else:
+            proposal = plan(
+                case, historical=args.historical, max_states=args.max_states, checkpoint=checkpoint
+            )
+            if command == "verify-media":
+                data = transfer(
+                    proposal,
+                    args.volume,
+                    root=args.case,
+                    store=args.store,
+                    checkpoint=args.checkpoint,
+                    verify_only=True,
+                )
+            elif args.write:
+                data = transfer(
+                    proposal,
+                    args.write,
+                    root=args.case,
+                    store=args.store,
+                    checkpoint=args.checkpoint,
+                    confirm=args.confirm,
+                    accept_partial=args.accept_partial,
+                    accept_modeled_kek=args.accept_modeled_kek,
+                )
+            elif args.confirm or args.accept_partial or args.accept_modeled_kek:
+                raise InputError(
+                    "arguments", "Confirmation options require --write and a mounted directory."
+                )
+            else:
+                data = proposal.report
     return data, names
 
 
 def _describe(summary: Report) -> str:
     counts = ", ".join(map(str, summary["lists"]))
-    return f"{summary['entries']} entries, {summary['bytes']} bytes, lists [{counts}]"
+    unit = "entry" if summary["entries"] == 1 else "entries"
+    return f"{summary['entries']} {unit}, {summary['bytes']} bytes, lists [{counts}]"
+
+
+def _discovery(doc: Report) -> None:
+    print(
+        f"Microsoft release inventory {doc['catalog_revision'][:12]}   UEFI {doc['architecture']}   Platform {doc['platform']}"
+    )
+    if doc["command"] == "discover":
+        print("Offline candidates only. Signatures have not been checked.")
+    for row in doc["candidates"]:
+        signer = "PK" if row["signer"] == "PK" else f"KEK {row['signer']}"
+        if row["known_expired"]:
+            signer += " (expired)"
+        print(
+            f"  {row['id']}   {row['variable']}   {row['state']}   {signer}   {row['kind']}   {row['source_bytes']:,} bytes"
+        )
+    if doc["command"] == "discover":
+        print(
+            f"Direct candidates {doc['direct_bytes']:,} bytes   Optional packages {doc['package_bytes']:,} bytes"
+        )
+        if any(
+            r["known_expired"] and r["state"] in ("candidate", "needs_kek")
+            for r in doc["candidates"]
+        ):
+            print(
+                "Current-date acquisition skips expired KEKs. Review --historical for archives or use --only to select current releases."
+            )
+        print(
+            "Fetch selected candidates into a separate --store. Large downloads require --packages."
+        )
+    else:
+        unit = "file" if doc["added_files"] == 1 else "files"
+        print(
+            f"Added {doc['added_files']} {unit}   Verification {doc['certificate_time']}   Analysis {doc['analysis_status']}   Overall {doc['status']}"
+        )
+        if any(r["state"] == "expired" for r in doc["candidates"]):
+            print("Skipped releases with expired KEKs. Review --historical to include them.")
+        if any(r["state"] == "deferred" for r in doc["candidates"]):
+            print("Package sources deferred. Check discover for sizes before enabling --packages.")
+        if any(r["state"] == "unavailable" for r in doc["candidates"]):
+            print(
+                "Sources unavailable. Verified candidates were kept. Use --only to require specific releases."
+            )
+        if doc["status"] == "incomplete":
+            print(
+                "The search is incomplete. Check the release list, trust anchors and analysis limits."
+            )
+        print(
+            "Use the same certificate options with prepare. Include --store if the directory exists."
+        )
+
+
+def _media(data: Report) -> None:
+    print(f"SD or USB   {data['state']}   Completed steps  {data['completed_steps']}")
+    for code in data["reasons"]:
+        print("  " + REASONS[code])
+    if volume_type := data.get("filesystem"):
+        print(f"  Destination filesystem   {volume_type}")
+        if volume_type not in ("FAT", "FAT32"):
+            print("  Check that the firmware can read the drive. Many devices expect FAT32.")
+    for row in data["files"]:
+        print(
+            f"  {row['name']}   {row['variable']}   {row['file_sha256'][:12]}   {row['bytes']:,} bytes"
+        )
+    if data["state"] == "preview":
+        print("No files written. Check the starting export, order and evidence before writing.")
+        if "partial" in data["requires"]:
+            print("A fragment can match the wrong state. Writing requires --accept-partial.")
+        if "modeled_kek" in data["requires"]:
+            print(
+                "This plan relies on an unconfirmed KEK addition. Writing requires --accept-modeled-kek."
+            )
+        print(
+            f"To create {FOLDER}, repeat the preview with --write DIR --confirm {data['plan_sha256']} and any acknowledgments above."
+        )
+    elif data["state"] == "nothing_to_write":
+        print("No remaining update files. The supplied snapshots already account for this plan.")
+    elif data["state"] == "written":
+        print(f"Read-back passed for {FOLDER}. Safely eject, reconnect and run verify-media.")
+    elif data["state"] == "verified":
+        print(f"All files in {FOLDER} match the fresh plan.")
 
 
 def _summary(label: str, item: Report) -> None:
@@ -164,6 +385,9 @@ def _summary(label: str, item: Report) -> None:
 
 def _text(doc: Report, names: dict[tuple[str, int], str]) -> None:
     command = doc["command"]
+    if command in ("fetch", "discover"):
+        _discovery(doc)
+        return
     if command == "sources":
         print("Unverified metadata. Missing indexed versions may be irrelevant to this device.")
         if doc["incomplete_versions"]:
@@ -211,6 +435,11 @@ def _text(doc: Report, names: dict[tuple[str, int], str]) -> None:
                 continue
             if item.get("verified_files"):
                 print(f"  Signed files checked against {item['anchors']}  {item['verified_files']}")
+            if "modeled_kek_files" in item:
+                print(
+                    "  Files requiring the modeled KEK  ",
+                    ", ".join(map(str, item["modeled_kek_files"])),
+                )
             if item.get("observed_checked") is False and item["evidence"] == "partial_event":
                 print("  The starting snapshot was not checked against an observed event.")
             print(
@@ -241,10 +470,12 @@ def _text(doc: Report, names: dict[tuple[str, int], str]) -> None:
             if checkpoint := item.get("checkpoint"):
                 step = f" (step {checkpoint['step']})" if "step" in checkpoint else ""
                 print(f"  Checkpoint  {checkpoint['state']}{step}")
-    if command in ("analyze", "demo"):
+    if command in ("analyze", "demo", "prepare", "verify-media"):
         print(f"Overall result  {doc['status']}")
-        if doc["status"] == "checkpoint_mismatch":
+        if doc["status"] == "checkpoint_mismatch" and "media" not in doc:
             print("The second snapshot does not fit the selected sequence for every target.")
+        if "media" in doc:
+            _media(doc["media"])
         print("Offline model only. No firmware changes or unlock prediction.")
 
 
@@ -266,14 +497,17 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         data = {
             "status": "error",
-            "error": {"code": "interrupted", "message": "Analysis canceled."},
+            "error": {"code": "interrupted", "message": "Operation canceled."},
         }
         names = {}
     except (InputError, OSError) as exc:
         if isinstance(exc, InputError):
             code, message = exc.code, str(exc)
         else:
-            code, message = "io", "Cannot read required input or open temporary verification files."
+            code, message = (
+                "io",
+                "Check file permissions, available space and source or output directories.",
+            )
         data = {"status": "error", "error": {"code": code, "message": message}}
         names = {}
     doc: dict[str, Any] = {"version": 1, "tool_version": __version__, "command": command, **data}

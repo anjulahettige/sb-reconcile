@@ -90,7 +90,7 @@ def test_archive_chain_with_and_without_a_shared_date(signed_case, call):
 
 
 def test_historical_final_verification_is_mandatory(signed_case, call, monkeypatch):
-    original = verify._execute
+    original = verify.run_openssl
     calls = []
 
     def intercept(args, content=b""):
@@ -99,7 +99,7 @@ def test_historical_final_verification_is_mandatory(signed_case, call, monkeypat
             return SimpleNamespace(returncode=1, stdout=b"", stderr=b"certificate is not yet valid")
         return original(args, content)
 
-    monkeypatch.setattr(verify, "_execute", intercept)
+    monkeypatch.setattr(verify, "run_openssl", intercept)
     result = call("analyze", signed_case, "--historical", exit_code=2)
     assert result["error"]["code"] == "historical_window"
     assert "-attime" in calls[-1] and "-no_check_time" not in calls[-1]
@@ -119,7 +119,7 @@ def test_past_time_respects_the_issuer_and_search_budget(monkeypatch, tmp_path):
             return SimpleNamespace(returncode=1, stderr=b"certificate is not yet valid")
         return SimpleNamespace(returncode=0, stdout=b"payload")
 
-    monkeypatch.setattr(verify, "_execute", bounded)
+    monkeypatch.setattr(verify, "run_openssl", bounded)
     verify._verify_historical([], b"cms", b"payload", tmp_path / "signer.pem")
     assert visits == [5000, 2500]
     visits.clear()
@@ -136,7 +136,7 @@ def test_historical_rejects_future_window(signed_case, call, monkeypatch):
 
 
 def test_no_implicit_expiry_fallback(signed_case, call, monkeypatch):
-    original = verify._execute
+    original = verify.run_openssl
 
     def intercept(args, content=b""):
         if "cms" in args:
@@ -144,7 +144,7 @@ def test_no_implicit_expiry_fallback(signed_case, call, monkeypatch):
             return SimpleNamespace(returncode=1, stdout=b"", stderr=b"certificate has expired")
         return original(args, content)
 
-    monkeypatch.setattr(verify, "_execute", intercept)
+    monkeypatch.setattr(verify, "run_openssl", intercept)
     assert call("analyze", signed_case, exit_code=2)["error"]["code"] == "expired_chain"
 
 

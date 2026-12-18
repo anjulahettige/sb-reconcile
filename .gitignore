@@ -10,10 +10,13 @@
 !/uv.lock
 !/src/sb_reconcile/*.py
 !/src/sb_reconcile/*.schema.json
+!/src/sb_reconcile/releases.json
+!/src/sb_reconcile/kek-index.json
 !/src/sb_reconcile/py.typed
 !/tests/test_*.py
 !/tests/conftest.py
 !/tools/portable.py
+!/tools/index_kek.py
 !/docs/*.md
 !/.github/workflows/*.yml
 .venv/

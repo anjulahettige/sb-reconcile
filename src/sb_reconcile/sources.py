@@ -12,7 +12,7 @@ from typing import Any
 
 from .efi import LIST, SHA256
 from .errors import InputError
-from .inputs import File, _unique, check_directory, load_files, read_bytes
+from .inputs import File, _unique, check_directory, load_case, load_files, read_bytes
 
 INDEX_LIMIT = 8 * 1024 * 1024
 
@@ -50,10 +50,11 @@ def _suggest(size: int, sources: list[File]) -> dict[str, Any] | None:
     return None
 
 
-def lookup(root: Path, index: Path) -> dict[str, Any]:
+def lookup(root: Path, index: Path, store: Path | None = None) -> dict[str, Any]:
     check_directory(root)
+    items = load_case(root, store).files if store else load_files(root / "updates")
     local = sorted(
-        (item for item in load_files(root / "updates") if item.variable == "dbx"),
+        (item for item in items if item.variable == "dbx"),
         key=lambda f: (f.size, f.digest),
     )
     available = {f.digest: f.size for f in local}

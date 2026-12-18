@@ -22,7 +22,8 @@ def test_snapshot_defaults(signed_case, capsys):
     assert "nonexistent" not in capsys.readouterr().err
 
 
-def test_stdio_fixed_read_only_report(signed_case):
+@pytest.mark.parametrize("view", ["analyze", "discover", "prepare"])
+def test_stdio_fixed_read_only_report(signed_case, view):
     mcp = pytest.importorskip("mcp")
     from mcp.client.stdio import StdioServerParameters, stdio_client
 
@@ -34,8 +35,9 @@ def test_stdio_fixed_read_only_report(signed_case):
                 "sb_reconcile.mcp_server",
                 "--case",
                 str(signed_case),
-                "--checkpoint",
-                str(signed_case / "reference"),
+                "--view",
+                view,
+                *(["--checkpoint", str(signed_case / "reference")] if view == "analyze" else []),
             ],
             env={
                 "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
@@ -48,6 +50,10 @@ def test_stdio_fixed_read_only_report(signed_case):
         ):
             hello = await session.initialize()
             assert hello.serverInfo.version == __version__
+            assert all(
+                code in hello.instructions
+                for code in ("trust_changed", "modeled_kek", "other_change")
+            )
             assert "hypothesis" in hello.instructions and "conditional" in hello.instructions
             tools = (await session.list_tools()).tools
             assert len(tools) == 1
@@ -60,8 +66,15 @@ def test_stdio_fixed_read_only_report(signed_case):
             assert not original.isError
             report = original.structuredContent
             Draft202012Validator(schema("report")).validate(report)
-            assert report["status"] == "exact"
-            assert report["variables"]["dbx"]["checkpoint"] == {"state": "final", "step": 1}
+            assert report["command"] == view
+            if view == "analyze":
+                assert report["status"] == "exact"
+                assert report["variables"]["dbx"]["checkpoint"] == {"state": "final", "step": 1}
+            elif view == "prepare":
+                assert report["media"]["state"] == "preview"
+                assert "plan_sha256" not in report["media"]
+            else:
+                assert report["signature_check"] == "not_performed" and report["candidates"]
             text = json.dumps(report)
             assert (
                 "example.bin" not in text

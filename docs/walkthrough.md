@@ -43,7 +43,7 @@ An analysis only needs the variables under investigation and their trust anchors
 
 ## Choose the evidence
 
-A trusted earlier backup is the strongest local reference. Put each target file directly in `case/reference/`. To investigate a recorded UEFI variable event, use `case/targets.json`. This fictional example uses visible digest fragments.
+A trusted earlier backup is the strongest local reference. Put each target file directly in `case/reference/`. To investigate a recorded UEFI variable event, use `case/targets.json`. If you only have event measurements, omit the `reference` folder. An empty or unrecognized reference folder stops analysis so a missing backup cannot silently reduce the evidence to a fragment. This fictional example uses visible digest fragments.
 
 ```json
 {
@@ -63,6 +63,8 @@ A full digest uses 64 hex digits. For partial evidence use four hex digits on ea
 
 ## Supply signed inputs
 
+For automatic discovery, leave the `updates` directory out and use the [file and media guide](media.md). Keep fetched candidates in a dedicated sibling directory. Include `--store candidates` when using that directory with other commands. Local inputs and downloaded candidates can be used together.
+
 Use offline copies of original Auth2 updates from a trusted vendor package. [Microsoft's Secure Boot guidance](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/windows-secure-boot-key-creation-and-management-guidance) describes the different databases. Keep files in separate `updates/KEK`, `updates/db` and `updates/dbx` directories. Put only relevant files in each, with no nested directories. A filename carries no trust. Numbering starts at 1 per directory in case-sensitive filename order. The SHA-256 identifies the specific file across renames.
 
 ```sh
@@ -75,13 +77,13 @@ Catalog parses the containers without verifying signatures. Run analysis to chec
 sb-reconcile analyze case
 ```
 
-Every supplied update group needs a target. For an explicit simulation of one signed KEK addition without a KEK reference, include `"KEK": {"preview": true}` in `targets`. The resulting KEK becomes a conditional trust input for db and dbx. The report labels it `modeled_kek`. The combined result remains provisional. If a requested KEK state cannot be determined, dependent signed checks stop.
+Every supplied update group needs a target. For an explicit simulation of one signed KEK addition without a KEK reference, include `"KEK": {"preview": true}` in `targets`. The combined result remains provisional. The `modeled_kek_files` list identifies inputs that need the modeled KEK. An exact db or dbx result becomes conditional if the chosen sequence uses such a file and the KEK evidence is provisional. Other inputs are checked against the exported KEK first.
 
 The default checks certificate validity dates as of now. Archived files often produce `expired_chain`. To investigate them, run `sb-reconcile analyze case --historical`. Each signature chain must validate at a modeled point in the signer's past validity window. This cannot establish the actual signing time. See [trust boundaries](model.md).
 
 ## If a historical file is missing
 
-The optional `sources` command reads a local [Winbindex](https://winbindex.m417z.com/) per-file index for dbxupdate.bin in JSON or gzip form. Use the index for the architecture you're investigating. For x64, save a copy of the [compressed dbxupdate.bin metadata](https://winbindex.m417z.com/data/by_filename_compressed/dbxupdate.bin.json.gz). This third-party index is untrusted and can cover unrelated Windows versions. The tool makes no downloads and does not extract installation media or patch archives.
+If the built-in catalog leaves gaps, the optional `sources` command reads a local [Winbindex](https://winbindex.m417z.com/) per-file index for dbxupdate.bin in JSON or gzip form. Use the index for the architecture you're investigating. For x64, save a copy of the [compressed dbxupdate.bin metadata](https://winbindex.m417z.com/data/by_filename_compressed/dbxupdate.bin.json.gz). This third-party index is untrusted and can cover unrelated Windows versions. No URL or file from that index enters the downloader.
 
 ```sh
 sb-reconcile sources case dbxupdate.bin.json.gz --json

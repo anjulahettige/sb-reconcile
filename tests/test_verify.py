@@ -105,6 +105,27 @@ def test_modeled_trust_and_blocked_dependents(signed_case, certificates, call):
     assert call("analyze", case, exit_code=2)["error"]["code"] == "signature_failed"
 
 
+def test_trust_only_follows_selected_steps(signed_case, certificates, call):
+    case = signed_case
+    extra = certificates[1]
+    (case / "export/PK").write_bytes(x509(extra[2]))
+    (case / "updates/KEK").mkdir()
+    (case / "updates/KEK/k.bin").write_bytes(signed(x509(extra[2]), extra, "KEK"))
+    targets(case, KEK={"preview": True})
+    result = call("analyze", case, exit_code=3)["variables"]["dbx"]
+    assert result["anchors"] == "exported_kek" and result["status"] == "exact"
+    alt = case / "updates/dbx/aaa.bin"
+    alt.write_bytes(signed(hashes(3, 4), extra))
+    result = call("analyze", case, exit_code=3)["variables"]["dbx"]
+    assert result["modeled_kek_files"] == [1] and result["steps"][0]["file_number"] == 2
+    assert result["status"] == "exact" and "kek_evidence" not in result
+    alt.unlink()
+    targets(case, KEK={"expected": "0" * 64})
+    doc = call("prepare", case, exit_code=4)
+    assert doc["variables"]["dbx"]["status"] == "exact"
+    assert doc["media"]["state"] == "blocked"
+
+
 def test_detached_cms_formats(signed_case, call):
     f = signed_case / "updates" / "dbx" / "example.bin"
     data = f.read_bytes()

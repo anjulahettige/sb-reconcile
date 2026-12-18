@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sb-reconcile"
-version = "0.1.0"
-description = "Offline comparison and reconstruction of UEFI Secure Boot signature databases"
+version = "0.2.0"
+description = "Compare UEFI Secure Boot databases, locate signed updates and prepare recovery media"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
