@@ -1,0 +1,4 @@
+include LICENSE README.md CONTRIBUTING.md SECURITY.md uv.lock
+include docs/*.md
+include tools/portable.py
+include tests/conftest.py tests/test_*.py
